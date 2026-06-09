@@ -171,10 +171,17 @@ class LitUnet3D(pl.LightningModule):
         """
         Update a hyperparameter in the hparams.yaml file.
         """
+        # DDP-safe: only the global-zero rank writes hparams.yaml. With more
+        # than one rank, every rank racing open(hparams_file, "w") truncated the
+        # file, so a concurrent reader saw an empty file (yaml.safe_load -> None
+        # -> "'NoneType' object does not support item assignment") or a partial
+        # write (ScannerError). `or {}` guards a transient empty read.
+        if getattr(self, "global_rank", 0) != 0:
+            return
         logger = self.trainer.logger
         logdir = f"{logger.save_dir}/{logger.name}/version_{logger.version}"
         hparams_file = f"{logdir}/hparams.yaml"
-        hparams = yaml.safe_load(open(hparams_file, "r"))
+        hparams = yaml.safe_load(open(hparams_file, "r")) or {}
         hparams[hparam] = value
         with open(hparams_file, "w") as f:
             yaml.dump(hparams, f)
