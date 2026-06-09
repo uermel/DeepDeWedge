@@ -96,6 +96,32 @@ class LitUnet3D(pl.LightningModule):
     def update_subtomo_missing_wedges(self):
         """
         Update the missing wedges of model input subtomos.
+
+        DDP-safe wrapper: only global-rank 0 rewrites the shared (and, in some
+        setups, hardlinked) subtomo files on disk, then all ranks wait at a
+        barrier. Previously every rank built a non-distributed DataLoader over
+        the full set and ``torch.save``'d the same paths concurrently, which
+        truncated the ``.pt`` zip archives ("PytorchStreamReader failed reading
+        zip archive: failed finding central directory"). DDP keeps model weights
+        identical across ranks, so rank 0's output equals what every rank would
+        write -> doing it on rank 0 only is correct, just race-free.
+        """
+        if getattr(self, "global_rank", 0) == 0:
+            self._rewrite_subtomo_missing_wedges()
+        # Barrier so non-zero ranks do not start the next epoch (or recompute
+        # normalization) and read half-written files before rank 0 is done.
+        # SubtomoDataset.__getitem__ always reloads from disk, so the other
+        # ranks pick up the freshly written subtomos afterwards.
+        if self.trainer.world_size > 1:
+            self.trainer.strategy.barrier()
+
+    def _rewrite_subtomo_missing_wedges(self):
+        """
+        Recompute and overwrite the missing wedges of the model-input subtomos.
+
+        This writes to the shared subtomo files and must therefore run on a
+        single rank only; see ``update_subtomo_missing_wedges`` for the DDP
+        guard and barrier.
         """
         # we don't want to rotate the subtomos when updating them, so we create new dataloader objects with rotate_subtomos=False
         datasets = []

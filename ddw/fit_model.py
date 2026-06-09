@@ -2,6 +2,7 @@
 import ast
 import inspect
 import os
+from datetime import timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -231,8 +232,12 @@ def fit_model(
     # initialize the trainer
     devices = [gpu] if isinstance(gpu, int) else gpu
     strategy = pl.strategies.DDPStrategy(
-        process_group_backend=distributed_backend, 
+        process_group_backend=distributed_backend,
         find_unused_parameters=False,  # setting this to true gave a warning that it might slow things down
+        # Rank-0 rewrites all subtomos serially in update_subtomo_missing_wedges
+        # while the other ranks wait at a barrier; give that step plenty of
+        # headroom so it cannot trip the default ~30 min process-group timeout.
+        timeout=timedelta(hours=2),
     ) if len(devices) > 1 else None
     trainer = pl.Trainer(
         max_epochs=num_epochs,
